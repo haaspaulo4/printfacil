@@ -10,8 +10,12 @@ from pathlib import Path
 import customtkinter as ctk
 from PIL import Image, ImageTk
 from loguru import logger
-from capture import SAVE_DIR
+from capture import SAVE_DIR, save_image, copy_to_clipboard
 from selector import SelectionWindow
+import history
+import scroll_capture
+import config
+import config_ui
 
 # Inicialização do CustomTkinter
 ctk.set_appearance_mode("dark")
@@ -117,56 +121,78 @@ class DashboardApp(ctk.CTk):
         SelectionWindow._shared_root = self
 
         self.title("PrintFácil Dashboard")
-        self.geometry("450x480")
+        self.geometry("460x620")
         self.resizable(False, False)
 
         self.lbl_title = ctk.CTkLabel(
             self, text="PrintFácil", font=("Segoe UI", 24, "bold"), text_color="#00ff00"
         )
-        self.lbl_title.pack(pady=15)
+        self.lbl_title.pack(pady=10)
 
         self.action_frame = ctk.CTkFrame(self)
-        self.action_frame.pack(fill="x", padx=20, pady=10)
+        self.action_frame.pack(fill="x", padx=20, pady=5)
 
         self.btn_capture = ctk.CTkButton(
-            self.action_frame, text="Capturar Tela (Print Screen)", height=45,
-            font=("Segoe UI", 14, "bold"), command=self.trigger_capture
+            self.action_frame, text="Capturar Tela (Print Screen)", height=40,
+            font=("Segoe UI", 13, "bold"), command=self.trigger_capture
         )
-        self.btn_capture.pack(fill="x", padx=15, pady=10)
+        self.btn_capture.pack(fill="x", padx=15, pady=5)
+
+        # Captura Rolante
+        self.btn_scroll_capture = ctk.CTkButton(
+            self.action_frame, text="Captura Rolante (Scroll)", fg_color="#c35500", hover_color="#924000",
+            font=("Segoe UI", 12), command=self.trigger_scroll_capture
+        )
+        self.btn_scroll_capture.pack(fill="x", padx=15, pady=2)
 
         self.btn_open_folder = ctk.CTkButton(
             self.action_frame, text="Abrir Pasta de Prints", fg_color="#1f538d", hover_color="#14375e",
-            command=self.open_folder
+            font=("Segoe UI", 12), command=self.open_folder
         )
-        self.btn_open_folder.pack(fill="x", padx=15, pady=5)
+        self.btn_open_folder.pack(fill="x", padx=15, pady=2)
+
+        # Configurações Avançadas
+        self.btn_config = ctk.CTkButton(
+            self.action_frame, text="Configurações Avançadas ⚙", fg_color="#555555", hover_color="#333333",
+            font=("Segoe UI", 12), command=self.open_config_window
+        )
+        self.btn_config.pack(fill="x", padx=15, pady=2)
 
         self.config_frame = ctk.CTkFrame(self)
-        self.config_frame.pack(fill="x", padx=20, pady=10)
+        self.config_frame.pack(fill="x", padx=20, pady=5)
 
-        self.lbl_config = ctk.CTkLabel(self.config_frame, text="Configurações", font=("Segoe UI", 12, "bold"))
-        self.lbl_config.pack(anchor="w", padx=15, pady=5)
+        self.lbl_config = ctk.CTkLabel(self.config_frame, text="Configurações Rápidas", font=("Segoe UI", 11, "bold"))
+        self.lbl_config.pack(anchor="w", padx=15, pady=3)
 
         self.switch_startup = ctk.CTkSwitch(
-            self.config_frame, text="Iniciar com o Windows",
+            self.config_frame, text="Iniciar com o Windows", font=("Segoe UI", 11),
             command=self.toggle_startup
         )
-        self.switch_startup.pack(anchor="w", padx=15, pady=5)
+        self.switch_startup.pack(anchor="w", padx=15, pady=3)
         if is_run_at_startup_enabled():
             self.switch_startup.select()
 
         self.switch_widget = ctk.CTkSwitch(
-            self.config_frame, text="Mostrar Atalho Flutuante (Câmera)",
+            self.config_frame, text="Mostrar Atalho Flutuante (Câmera)", font=("Segoe UI", 11),
             command=self.toggle_floating_widget
         )
-        self.switch_widget.pack(anchor="w", padx=15, pady=5)
+        self.switch_widget.pack(anchor="w", padx=15, pady=3)
 
         self.history_frame = ctk.CTkFrame(self)
-        self.history_frame.pack(fill="both", expand=True, padx=20, pady=10)
+        self.history_frame.pack(fill="both", expand=True, padx=20, pady=5)
 
-        self.lbl_history = ctk.CTkLabel(self.history_frame, text="Prints Recentes", font=("Segoe UI", 12, "bold"))
-        self.lbl_history.pack(anchor="w", padx=15, pady=5)
+        self.lbl_history = ctk.CTkLabel(self.history_frame, text="Pesquisa e Histórico", font=("Segoe UI", 11, "bold"))
+        self.lbl_history.pack(anchor="w", padx=15, pady=3)
 
-        self.history_list = ctk.CTkScrollableFrame(self.history_frame, height=120)
+        # Campo de Pesquisa FTS5
+        self.search_entry = ctk.CTkEntry(
+            self.history_frame, placeholder_text="🔍 Digite para pesquisar nos prints (OCR)...",
+            font=("Segoe UI", 11)
+        )
+        self.search_entry.pack(fill="x", padx=15, pady=3)
+        self.search_entry.bind("<KeyRelease>", lambda e: self.update_history_list())
+
+        self.history_list = ctk.CTkScrollableFrame(self.history_frame, height=140)
         self.history_list.pack(fill="both", expand=True, padx=10, pady=5)
 
         self.update_history_list()
@@ -174,6 +200,60 @@ class DashboardApp(ctk.CTk):
     def trigger_capture(self):
         self.iconify()
         self.after(200, self.on_trigger_capture)
+
+    def trigger_scroll_capture(self):
+        """Captura rolante: minimiza o dashboard, costura frames e salva."""
+        try:
+            self.iconify()
+        except Exception:
+            pass
+
+        def worker():
+            try:
+                final_img = scroll_capture.capture_scrolling_window(
+                    pages=5, delay=0.5, header=100, footer=80
+                )
+                if final_img is None:
+                    logger.warning("Captura rolante não retornou imagem.")
+                    return
+                path = save_image(final_img)
+                logger.success(f"Captura rolante salva em: {path}")
+                copy_to_clipboard(final_img)
+                logger.success("Captura rolante copiada para a área de transferência!")
+                if self.winfo_exists():
+                    self.after(0, self.update_history_list)
+            except Exception as e:
+                logger.error(f"Falha na captura rolante: {e}")
+            finally:
+                if self.winfo_exists():
+                    self.after(0, self.deiconify)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def open_config_window(self):
+        """Abre (ou foca) a janela de configurações sem travar o mainloop do dashboard."""
+        try:
+            existing = getattr(self, "_config_window", None)
+            if existing and existing.winfo_exists():
+                existing.focus_force()
+                existing.lift()
+                return
+            from config_ui import ConfigWindow
+            self._config_window = ConfigWindow()
+            # Não chama mainloop — Toplevel já roda no mesmo thread Tk do dashboard
+            self._config_window.root.protocol(
+                "WM_DELETE_WINDOW", self._on_config_close
+            )
+        except Exception as e:
+            logger.error(f"Não foi possível abrir configurações: {e}")
+
+    def _on_config_close(self):
+        if getattr(self, "_config_window", None):
+            try:
+                self._config_window.root.destroy()
+            except Exception:
+                pass
+            self._config_window = None
 
     def open_folder(self):
         try:
