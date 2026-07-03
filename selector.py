@@ -17,8 +17,9 @@ LINE_WIDTH = 3
 
 
 class SelectionWindow:
-    def __init__(self, screenshot: Image.Image):
+    def __init__(self, screenshot: Image.Image, pip_mode: bool = False):
         self.screenshot = screenshot
+        self.pip_mode = pip_mode
         self.start_x = self.start_y = 0
         self.rect_id = None
         self.confirmed = False
@@ -47,16 +48,47 @@ class SelectionWindow:
         # sem conflitar com o mainloop do Dashboard.
         self._done = tk.BooleanVar(value=False)
 
-        self.root.title("PrintFácil")
-        self.root.attributes("-fullscreen", True)
+        self.root.title("PrintFácil (PIP)")
+
+        self.scale_factor = 1.0
+        w, h = screenshot.size
+
+        if self.pip_mode:
+            # Scale down if too large for a floating PIP window
+            max_w, max_h = 800, 500
+            if w > max_w or h > max_h:
+                self.scale_factor = min(max_w / w, max_h / h)
+            else:
+                self.scale_factor = 1.0
+
+            new_w = int(w * self.scale_factor)
+            new_h = int(h * self.scale_factor)
+
+            # Center window
+            screen_w = self.root.winfo_screenwidth()
+            screen_h = self.root.winfo_screenheight()
+            x = (screen_w - new_w) // 2
+            y = (screen_h - new_h) // 2
+
+            self.root.overrideredirect(True)
+            self.root.geometry(f"{new_w}x{new_h}+{x}+{y}")
+
+            # Drag window bindings (Right click drag)
+            self.root.bind("<ButtonPress-3>", self.start_window_drag)
+            self.root.bind("<B3-Motion>", self.on_window_drag)
+        else:
+            self.root.attributes("-fullscreen", True)
+            new_w, new_h = w, h
+
         self.root.attributes("-topmost", True)
         self.root.configure(cursor="cross")
         self.root.protocol("WM_DELETE_WINDOW", self.cancel)
-        # Garante foco absoluto quando abre
         self.root.focus_force()
 
         # Imagem de fundo escurecida
         darkened = screenshot.copy()
+        if self.scale_factor != 1.0:
+            darkened = darkened.resize((new_w, new_h), Image.Resampling.LANCZOS)
         dark_layer = Image.new("RGB", darkened.size, (0, 0, 0))
         darkened = Image.blend(darkened, dark_layer, OVERLAY_ALPHA)
         self.bg_photo = ImageTk.PhotoImage(darkened)
@@ -66,12 +98,16 @@ class SelectionWindow:
         self.canvas.pack(fill="both", expand=True)
         self.canvas.create_image(0, 0, image=self.bg_photo, anchor="nw")
 
-        w, h = screenshot.size
         self.info_text = self.canvas.create_text(
-            w // 2, 30,
-            text="Arraste para selecionar a área do print",
-            fill="white", font=("Segoe UI", 14, "bold")
+            new_w // 2, 30,
+            text="Arraste para selecionar a área do print" if not self.pip_mode else "PIP Mode: Arraste com Botão Direito para Mover | Desenhe com Botão Esquerdo",
+            fill="white", font=("Segoe UI", 12 if self.pip_mode else 14, "bold")
         )
+
+        # If in PIP mode, pre-select whole area to allow immediate drawing
+        if self.pip_mode:
+            self._selection_box = (0, 0, new_w, new_h)
+            self.show_toolbar(self._selection_box)
 
         # Bindings
         self.canvas.bind("<ButtonPress-1>", self.on_press)
@@ -81,6 +117,17 @@ class SelectionWindow:
         self.root.bind("<Return>", lambda e: self.confirm(copy=False))
         self.root.bind("<Tab>", lambda e: self.confirm(copy=True))
         self.root.bind("<Control-z>", lambda e: self.undo())
+
+    def start_window_drag(self, event):
+        self._drag_start_x = event.x_root
+        self._drag_start_y = event.y_root
+        self._win_start_x = self.root.winfo_x()
+        self._win_start_y = self.root.winfo_y()
+
+    def on_window_drag(self, event):
+        dx = event.x_root - self._drag_start_x
+        dy = event.y_root - self._drag_start_y
+        self.root.geometry(f"+{self._win_start_x + dx}+{self._win_start_y + dy}")
 
     def _is_alive(self) -> bool:
         if self.destroyed:
@@ -184,7 +231,14 @@ class SelectionWindow:
         by1, by2 = sorted([y1, y2])
         if bx2 - bx1 < 3 or by2 - by1 < 3:
             return
-        cropped = self.screenshot.crop((bx1, by1, bx2, by2))
+        sf = self.scale_factor
+        if sf != 1.0:
+            if not hasattr(self, "_scaled_screenshot"):
+                w, h = self.screenshot.size
+                self._scaled_screenshot = self.screenshot.resize((int(w * sf), int(h * sf)), Image.Resampling.LANCZOS)
+            cropped = self._scaled_screenshot.crop((bx1, by1, bx2, by2))
+        else:
+            cropped = self.screenshot.crop((bx1, by1, bx2, by2))
         blurred = cropped.filter(ImageFilter.GaussianBlur(15))
         photo = ImageTk.PhotoImage(blurred)
         self._live_blurs.append(photo)
@@ -205,10 +259,12 @@ class SelectionWindow:
         self._live_blurs = []
         self.canvas.create_image(0, 0, image=self.bg_photo, anchor="nw")
         w, h = self.screenshot.size
+        sf = self.scale_factor
+        new_w, new_h = int(w * sf), int(h * sf)
         self.info_text = self.canvas.create_text(
-            w // 2, 30,
-            text="Use as ferramentas para editar ou confirme (Enter/Tab)",
-            fill="white", font=("Segoe UI", 14, "bold")
+            new_w // 2, 30,
+            text="Use as ferramentas para editar ou confirme (Enter/Tab)" if not self.pip_mode else "PIP Mode: Arraste com Botão Direito para Mover",
+            fill="white", font=("Segoe UI", 12 if self.pip_mode else 14, "bold")
         )
         if self._selection_box:
             x1, y1, x2, y2 = self._selection_box
@@ -243,13 +299,19 @@ class SelectionWindow:
             self.canvas.delete(self.toolbar_window)
         x1, y1, x2, y2 = box
         screen_h = self.root.winfo_screenheight()
-        if y2 + 50 < screen_h:
-            tb_y = y2 + 10
-            anchor = "nw"
-        else:
-            tb_y = y1 - 45
+        if getattr(self, "pip_mode", False):
+            # No PIP mode, posiciona a barra no canto inferior esquerdo da janela
+            tb_y = y2 - 45
+            tb_x = x1 + 10
             anchor = "sw"
-        tb_x = x1
+        else:
+            if y2 + 50 < screen_h:
+                tb_y = y2 + 10
+                anchor = "nw"
+            else:
+                tb_y = y1 - 45
+                anchor = "sw"
+            tb_x = x1
         self.toolbar = tk.Frame(self.root, bg="#1a1a1a", bd=1, relief="raised", padx=4, pady=4)
         tools = [
             ("Mover", "select", "Selecionar/mover área"),
