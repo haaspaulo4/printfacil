@@ -12,6 +12,8 @@ Sistema de captura, edição, OCR e automação de screenshots para Windows. Fei
 - **Clipboard** automático: a imagem recortada vai direto pra área de transferência.
 - **OCR** integrado (EasyOCR, pt/en) — extrai texto da seleção e copia pro clipboard.
 - **Iniciar com o Windows** via chave de registro `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (toggle no dashboard).
+- **Captura Rolante** (Scroll Capture): Simula Page Down na janela ativa, captura frames sequenciais via `mss` e faz stitching (costura) inteligente usando NumPy.
+- **Janela de Configurações**: Interface organizada em 4 abas (Telegram, Auto-redact, Captura, LLM) que salva preferências locais via `config.py`.
 
 ## Atalhos
 
@@ -27,7 +29,7 @@ Sistema de captura, edição, OCR e automação de screenshots para Windows. Fei
 ## Como rodar (desenvolvimento)
 
 ```bash
-pip install mss Pillow pynput customtkinter loguru pyperclip numpy easyocr
+pip install mss Pillow pynput customtkinter loguru pyperclip numpy easyocr pywin32
 python main.py
 ```
 
@@ -58,6 +60,11 @@ printfacil/
 ├── selector.py        # Editor overlay fullscreen com ferramentas e OCR
 ├── capture.py         # Captura fullscreen (mss), save com flush, clipboard via PowerShell
 ├── ocr.py             # EasyOCR pt/en, inicialização lazy
+├── scroll_capture.py  # Captura rolante e costura de frames via NumPy/PIL
+├── config_ui.py       # Interface de configurações (Toplevel com 4 abas)
+├── config.py          # Gerenciamento de preferências do usuário
+├── history.py         # Histórico local de capturas
+├── window_info.py     # Captura de rect/bounding box de janelas ativas
 ├── build.py           # Empacotamento PyInstaller
 ├── PrintFacil.spec    # Spec do PyInstaller (referência)
 └── README.md          # Este arquivo
